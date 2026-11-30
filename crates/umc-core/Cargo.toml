@@ -25,6 +25,15 @@ md5.workspace = true
 shell-words.workspace = true
 futures-util.workspace = true
 libc.workspace = true
-keyring.workspace = true
 fs2.workspace = true
+
+# keyring's iOS Apple store requires its `protected` feature, which the
+# top-level `v1` feature does not enable; `cli` is the only keyring feature
+# that turns it on. It also enables other platform stores, but those are
+# target-gated and ignored on iOS.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+keyring.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+keyring = { workspace = true, features = ["cli"] }
 

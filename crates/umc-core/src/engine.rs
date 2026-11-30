@@ -1100,14 +1100,12 @@ pub async fn install_vanilla(
             .await?;
             classpath.push(path.to_string_lossy().into_owned());
         }
-        let platform = if cfg!(target_os = "windows") {
-            "windows"
-        } else if cfg!(target_os = "macos") {
-            "osx"
-        } else {
-            "linux"
-        };
-        if let Some(native_key) = lib
+        let platform = target_minecraft_os();
+        if cfg!(target_os = "ios") {
+            // iOS cannot load desktop LWJGL/GLFW/OpenAL natives. The Java
+            // classpath, client jar and assets are still installed so the
+            // instance is complete; a native/graphics backend is separate work.
+        } else if let Some(native_key) = lib
             .get("natives")
             .and_then(|n| n.get(platform))
             .and_then(Value::as_str)
@@ -1331,13 +1329,7 @@ fn rules_allow(rules: Option<&Value>, features: &std::collections::HashMap<&str,
         return true;
     };
     let mut allowed = false;
-    let os = if cfg!(target_os = "windows") {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "osx"
-    } else {
-        "linux"
-    };
+    let os = target_minecraft_os();
     for rule in rules {
         let platform = rule
             .get("os")
@@ -1358,6 +1350,18 @@ fn rules_allow(rules: Option<&Value>, features: &std::collections::HashMap<&str,
         }
     }
     allowed
+}
+
+/// The `os.name` used by Mojang's library rules. iOS is closest to macOS for
+/// Java-library selection; native classifiers are skipped separately.
+fn target_minecraft_os() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+        "osx"
+    } else {
+        "linux"
+    }
 }
 
 pub(super) fn timestamp_rfc3339() -> String {
@@ -1894,7 +1898,9 @@ pub async fn launch_vanilla(
     let embedded = launcher::embedded_config();
     let java = if let Some(config) = &embedded {
         // No `java` executable exists in the app process; the embedded backend
-        // uses the JRE directory directly.
+        // uses the JRE directory directly. Android ships Java 21; the iOS line
+        // currently pins the openjdk/mobile 28-dev runtime.
+        let embedded_major = if cfg!(target_os = "ios") { 28 } else { 21 };
         JavaRuntimeInfo {
             path: config
                 .java_home
@@ -1902,9 +1908,9 @@ pub async fn launch_vanilla(
                 .join("java")
                 .to_string_lossy()
                 .into_owned(),
-            major_version: 21,
-            vendor_version: "OpenJDK 21 (embedded)".into(),
-            compatible: 21 >= required,
+            major_version: embedded_major,
+            vendor_version: format!("OpenJDK {embedded_major} (embedded)"),
+            compatible: embedded_major >= required,
             required_major: required,
             runtime_id: None,
         }
@@ -1997,6 +2003,12 @@ pub async fn launch_vanilla(
         while let Some(mut arg) = iter.next() {
             if arg == "-cp" || arg == "-classpath" {
                 let _ = iter.next();
+                continue;
+            }
+            if cfg!(target_os = "ios") && arg == "-XstartOnFirstThread" {
+                // Mojang's `osx` rules add this, but on macOS it is consumed
+                // by the libjli launcher. The embedded JNI path has no libjli,
+                // and JNI_CreateJavaVM would reject it as an unknown option.
                 continue;
             }
             arg = arg

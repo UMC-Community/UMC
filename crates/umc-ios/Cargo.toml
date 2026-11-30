@@ -1,0 +1,18 @@
+[package]
+name = "umc-ios"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+umc-api.workspace = true
+umc-core.workspace = true
+umc-sdk.workspace = true

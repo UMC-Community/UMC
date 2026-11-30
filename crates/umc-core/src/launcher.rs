@@ -2,8 +2,8 @@
 //! platform backend decides how to run it.
 //!
 //! * Desktop: spawn the `java` binary and track its child process.
-//! * Android: HotSpot is loaded into the launcher process; the spec is handed
-//!   to the `libumc_jvm` C API instead of being executed as a subprocess.
+//! * Android/iOS: the JVM is linked into the launcher process; the spec is
+//!   handed to the `umc_jvm` C API instead of being executed as a subprocess.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -16,11 +16,11 @@ pub const MAIN_FINISHED: i32 = 1;
 pub const MAIN_FAILED: i32 = 2;
 
 /// Configuration for the embedded (in-process) backend.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct EmbeddedConfig {
     pub java_home: PathBuf,
-    /// Path to `jspawnhelper`, shipped as an APK native library.
+    /// Path to `jspawnhelper`, shipped as an APK native library (Android only).
     pub spawn_helper: Option<PathBuf>,
 }
 
@@ -52,7 +52,7 @@ pub struct JavaLaunchSpec {
 /// A JVM that has been started.
 pub enum StartedJvm {
     Child(Child),
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     Embedded,
 }
 
@@ -72,20 +72,25 @@ impl StartedJvm {
 
 /// Returns the embedded backend configuration when the host app provides one.
 ///
-/// The app sets `UMC_EMBEDDED_JAVA_HOME` (or `UMC_JAVA_HOME`) to the extracted
-/// JRE directory and `UMC_JSPAWNHELPER` to the packaged spawn helper.
+/// The app sets `UMC_EMBEDDED_JAVA_HOME` (or `UMC_JAVA_HOME`) to the JRE
+/// directory. Android may also set `UMC_JSPAWNHELPER`; iOS has no
+/// `fork`/`exec` and ignores it.
 pub fn embedded_config() -> Option<EmbeddedConfig> {
-    if !cfg!(target_os = "android") {
+    if !cfg!(any(target_os = "android", target_os = "ios")) {
         return None;
     }
     let java_home = std::env::var("UMC_EMBEDDED_JAVA_HOME")
         .or_else(|_| std::env::var("UMC_JAVA_HOME"))
         .ok()
         .filter(|value| !value.is_empty())?;
-    let spawn_helper = std::env::var("UMC_JSPAWNHELPER")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let spawn_helper = if cfg!(target_os = "android") {
+        std::env::var("UMC_JSPAWNHELPER")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    } else {
+        None
+    };
     Some(EmbeddedConfig {
         java_home: PathBuf::from(java_home),
         spawn_helper,
@@ -126,7 +131,7 @@ fn start_process(spec: &JavaLaunchSpec) -> Result<StartedJvm, String> {
 }
 
 /// Maximum heap from the last `-Xmx` option, in MiB.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 fn max_heap_mib(jvm_args: &[String]) -> u32 {
     for arg in jvm_args.iter().rev() {
         let Some(value) = arg.strip_prefix("-Xmx") else {
@@ -151,12 +156,12 @@ fn max_heap_mib(jvm_args: &[String]) -> u32 {
     2048
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 fn is_heap_option(arg: &str) -> bool {
     arg.starts_with("-Xmx") || arg.starts_with("-Xms")
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod embedded {
     use super::*;
     use std::ffi::CString;
@@ -319,11 +324,11 @@ mod embedded {
 
 /// Current embedded JVM status, or `None` on platforms without the C API.
 pub fn embedded_status() -> Option<i32> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         embedded::status()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         None
     }
@@ -331,7 +336,7 @@ pub fn embedded_status() -> Option<i32> {
 
 /// Shuts down the embedded JVM, if any. Used when the host app exits.
 pub fn shutdown_embedded() {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         embedded::destroy();
     }
@@ -339,9 +344,9 @@ pub fn shutdown_embedded() {
 
 /// Starts an embedded JVM from explicit parameters.
 ///
-/// Intended for Android hosts (such as UMC's app) that have already extracted
-/// the JRE and do not dispatch through the instance engine. Returns once the
-/// main thread has been scheduled; poll [`embedded_status`] for completion.
+/// Intended for Android/iOS hosts that already have the runtime and do not
+/// dispatch through the instance engine. Returns once the main thread has been
+/// scheduled; poll [`embedded_status`] for completion.
 #[allow(clippy::too_many_arguments)]
 pub fn start_embedded_jvm(
     java_home: &std::path::Path,
@@ -368,14 +373,14 @@ pub fn start_embedded_jvm(
     start(&spec).map(|_| ())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn start_embedded(spec: &JavaLaunchSpec, config: &EmbeddedConfig) -> Result<StartedJvm, String> {
     embedded::start(spec, config)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn start_embedded(_spec: &JavaLaunchSpec, _config: &EmbeddedConfig) -> Result<StartedJvm, String> {
-    Err("Embedded JVM launch is only available on Android".into())
+    Err("Embedded JVM launch is only available on Android and iOS".into())
 }
 
 #[cfg(test)]
